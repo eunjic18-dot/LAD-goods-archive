@@ -1,0 +1,8 @@
+{
+  "name": "럽딥 굿즈 아카이브",
+  "description": "러브앤딥스페이스(러딥) 공식 굿즈 한눈에 모아보기. 심성훈·이서언·기욱·진운·하우주 캐릭터별 공식 굿즈 아카이브, 보유 굿즈 체크리스트, 위시리스트 및 즐겨찾기 도감.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

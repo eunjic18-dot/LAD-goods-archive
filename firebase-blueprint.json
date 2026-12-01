@@ -1,0 +1,52 @@
+{
+  "entities": {
+    "UserRecordDoc": {
+      "title": "UserRecordDoc",
+      "description": "User specific collection data including owned items, wishlists, and notes",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "The UID of the user who owns these records"
+        },
+        "records": {
+          "type": "object",
+          "description": "Key-value dictionary mapping goodsId to user item record"
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO timestamp of the last update"
+        }
+      },
+      "required": ["userId", "records"]
+    },
+    "CustomGoodsDoc": {
+      "title": "CustomGoodsDoc",
+      "description": "Admin created or catalog added goods item",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "characterId": { "type": "string" },
+        "category": { "type": "string" },
+        "series": { "type": "string" },
+        "releaseDate": { "type": "string" },
+        "priceCny": { "type": "number" },
+        "imageUrl": { "type": "string" },
+        "externalUrl": { "type": "string" },
+        "createdBy": { "type": "string" }
+      },
+      "required": ["id", "name", "characterId", "category", "series", "priceCny", "imageUrl"]
+    }
+  },
+  "firestore": {
+    "/user_records/{userId}": {
+      "schema": "UserRecordDoc",
+      "description": "Collection storing private collection checklists for each user"
+    },
+    "/custom_goods/{goodsId}": {
+      "schema": "CustomGoodsDoc",
+      "description": "Catalog of goods added or edited by the administrator"
+    }
+  }
+}

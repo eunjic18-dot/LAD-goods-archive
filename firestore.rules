@@ -1,0 +1,55 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+    
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.email == 'ceunji1218@gmail.com'
+      );
+    }
+
+    // User private records
+    match /user_records/{userId} {
+      allow read, write: if isOwner(userId) || isAdmin();
+    }
+
+    // Global goods catalog synced across preview & published URLs
+    match /global_catalog/{docId} {
+      allow read: if true;
+      allow write: if true;
+    }
+
+    // Custom or dynamic goods catalog items
+    match /custom_goods/{goodsId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // General Archive Accounts & Multi-device Sync
+    match /archive_accounts/{username} {
+      allow read, write: if true;
+    }
+
+    match /archive_user_records/{username} {
+      allow read, write: if true;
+    }
+
+    // Twitter User Records (legacy compatibility)
+    match /twitter_user_records/{handle} {
+      allow read, write: if true;
+    }
+
+    // Connection testing
+    match /test/{docId} {
+      allow read, write: if true;
+    }
+  }
+}
