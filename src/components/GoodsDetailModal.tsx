@@ -472,16 +472,23 @@ export const GoodsDetailModal: React.FC<GoodsDetailModalProps> = ({
             <div className="grid grid-cols-2 gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => setOwned(!owned)}
+                onClick={() => {
+                  const nextOwned = !owned;
+                  setOwned(nextOwned);
+                  if (nextOwned) {
+                    setWishlist(false);
+                    if (ownedCount < 1) setOwnedCount(1);
+                  }
+                }}
                 className={`flex items-center justify-center gap-1.5 p-2.5 rounded-xl text-xs font-semibold transition-all duration-200 border cursor-pointer ${
                   owned
-                    ? 'bg-emerald-500/10 border-emerald-400/50 text-emerald-800 shadow-xs'
-                    : 'bg-slate-500/5 border-slate-200/60 text-slate-600 hover:bg-slate-500/10'
+                    ? 'bg-emerald-500/12 border-emerald-400/60 text-emerald-800 shadow-xs'
+                    : 'bg-transparent border-slate-200/90 text-slate-600 hover:border-emerald-300/80 hover:text-emerald-700 hover:bg-emerald-50/40'
                 }`}
               >
                 <Check className={`w-4 h-4 ${owned ? 'stroke-[2.5]' : ''}`} />
                 <span className="break-keep">
-                  {owned ? t('ownedCompleted', currentLang) : t('ownedGoods', currentLang)}
+                  {owned ? t('ownedCompleted', currentLang) : t('markOwned', currentLang)}
                 </span>
               </button>
 
@@ -490,8 +497,8 @@ export const GoodsDetailModal: React.FC<GoodsDetailModalProps> = ({
                 onClick={() => setWishlist(!wishlist)}
                 className={`flex items-center justify-center gap-1.5 p-2.5 rounded-xl text-xs font-semibold transition-all duration-200 border cursor-pointer ${
                   wishlist
-                    ? 'bg-rose-500/10 border-rose-400/50 text-rose-800 shadow-xs'
-                    : 'bg-slate-500/5 border-slate-200/60 text-slate-600 hover:bg-slate-500/10'
+                    ? 'bg-rose-500/12 border-rose-400/60 text-rose-800 shadow-xs'
+                    : 'bg-transparent border-slate-200/90 text-slate-600 hover:border-rose-300/80 hover:text-rose-700 hover:bg-rose-50/40'
                 }`}
               >
                 <Heart className={`w-4 h-4 ${wishlist ? 'fill-rose-500 text-rose-500' : ''}`} />

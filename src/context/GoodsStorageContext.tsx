@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useMemo, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import confetti from 'canvas-confetti';
 import {
   CharacterId,
@@ -28,6 +28,8 @@ import { UNIFIED_CATEGORIES } from '../utils/i18n';
 const CATEGORY_ORDER: Record<string, number> = Object.fromEntries(
   UNIFIED_CATEGORIES.map((cat, idx) => [cat.id, idx])
 );
+
+const KO_COLLATOR = new Intl.Collator('ko', { numeric: true, sensitivity: 'base' });
 
 const ADMIN_EMAIL = 'ceunji1218@gmail.com';
 const STORAGE_PREFIX = 'lads_v3_';
@@ -76,6 +78,7 @@ interface GoodsStorageContextType {
   isAdmin: boolean;
 
   // Catalog & Records
+  isCatalogLoading: boolean;
   allGoods: GoodsItem[];
   records: Record<string, UserItemRecord>;
   getRecord: (goodsId: string) => UserItemRecord;
@@ -137,7 +140,7 @@ interface GoodsStorageContextType {
   };
 }
 
-const DEFAULT_RECORD: UserItemRecord = {
+export const DEFAULT_RECORD: UserItemRecord = {
   owned: false,
   ownedCount: 0,
   wishlist: false,
@@ -216,14 +219,34 @@ export const GoodsStorageProvider: React.FC<{ children: React.ReactNode }> = ({ 
           localStorage.setItem(`${STORAGE_PREFIX}user_account`, JSON.stringify(account));
         } catch {}
 
-        // Load synced user records from Firestore if exists
+        // Load synced user records from Firestore if exists, preserving unsaved guest checks
         try {
+          const guestKey = `${STORAGE_PREFIX}records_guest@deepspace.kr`;
+          let guestRecords: Record<string, UserItemRecord> = {};
+          try {
+            const rawGuest = localStorage.getItem(guestKey);
+            if (rawGuest) {
+              const parsed = JSON.parse(rawGuest);
+              if (parsed && typeof parsed === 'object') guestRecords = parsed;
+            }
+          } catch {}
+
           const userDocRef = doc(db, 'user_records', fbUser.uid);
           const snap = await getDoc(userDocRef);
-          if (snap.exists()) {
-            const data = snap.data();
-            if (data?.records && Object.keys(data.records).length > 0) {
-              setRecords((prev) => ({ ...prev, ...data.records }));
+          const cloudRecords: Record<string, UserItemRecord> =
+            snap.exists() && snap.data()?.records ? snap.data()!.records : {};
+
+          const hasGuestEntries = Object.values(guestRecords).some(
+            (r) => r && (r.owned || r.wishlist || r.favorite || r.userNote)
+          );
+
+          if (hasGuestEntries || Object.keys(cloudRecords).length > 0) {
+            const merged = sanitizeForFirestore({ ...guestRecords, ...cloudRecords });
+            setRecords((prev) => ({ ...guestRecords, ...prev, ...merged }));
+            if (hasGuestEntries) {
+              try {
+                localStorage.removeItem(guestKey);
+              } catch {}
             }
           }
         } catch (e) {
@@ -472,6 +495,26 @@ export const GoodsStorageProvider: React.FC<{ children: React.ReactNode }> = ({ 
           console.warn('Failed to load user records from cloud:', e);
         }
 
+        // Merge any unsaved guest checks with cloud records so nothing is lost on login
+        let mergedRecords: Record<string, UserItemRecord> = loadedCloudRecords || {};
+        if (currentUser.type === 'guest') {
+          const guestNonEmpty = Object.fromEntries(
+            Object.entries(records).filter(
+              ([, r]) => r && (r.owned || r.wishlist || r.favorite || r.userNote)
+            )
+          );
+          if (Object.keys(guestNonEmpty).length > 0) {
+            mergedRecords = sanitizeForFirestore({ ...guestNonEmpty, ...mergedRecords });
+            try {
+              localStorage.setItem(
+                `${STORAGE_PREFIX}records_${cleanUsername}`,
+                JSON.stringify(mergedRecords)
+              );
+              localStorage.removeItem(`${STORAGE_PREFIX}records_guest@deepspace.kr`);
+            } catch {}
+          }
+        }
+
         const isUserAdmin = cleanUsername === 'admin' || cleanUsername === 'ceunji' || cleanUsername === 'eunji';
         const account: UserAccount = {
           type: 'general',
@@ -481,8 +524,8 @@ export const GoodsStorageProvider: React.FC<{ children: React.ReactNode }> = ({ 
           isAdmin: isUserAdmin,
         };
 
-        if (loadedCloudRecords) {
-          setRecordsState({ owner: cleanUsername, data: loadedCloudRecords });
+        if (Object.keys(mergedRecords).length > 0) {
+          setRecordsState({ owner: cleanUsername, data: mergedRecords });
         }
         setCurrentUser(account);
         try {
@@ -666,20 +709,23 @@ export const GoodsStorageProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
   const records = recordsState.owner === currentUser.identifier ? recordsState.data : {};
 
-  const setRecords = (
-    updater:
-      | Record<string, UserItemRecord>
-      | ((prev: Record<string, UserItemRecord>) => Record<string, UserItemRecord>)
-  ) => {
-    setRecordsState((prev) => {
-      const baseData = prev.owner === currentUser.identifier ? prev.data : {};
-      const nextData = typeof updater === 'function' ? updater(baseData) : updater;
-      return {
-        owner: currentUser.identifier,
-        data: nextData,
-      };
-    });
-  };
+  const setRecords = useCallback(
+    (
+      updater:
+        | Record<string, UserItemRecord>
+        | ((prev: Record<string, UserItemRecord>) => Record<string, UserItemRecord>)
+    ) => {
+      setRecordsState((prev) => {
+        const baseData = prev.owner === currentUser.identifier ? prev.data : {};
+        const nextData = typeof updater === 'function' ? updater(baseData) : updater;
+        return {
+          owner: currentUser.identifier,
+          data: nextData,
+        };
+      });
+    },
+    [currentUser.identifier]
+  );
 
   useEffect(() => {
     const targetIdentifier = currentUser.identifier;
@@ -726,54 +772,73 @@ export const GoodsStorageProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
   }, [currentUser.identifier, currentUser.type]);
 
-  // Synchronize records to LocalStorage and Firestore
+  // Synchronize records to LocalStorage and Firestore (deferred after paint for instant click responsiveness)
   useEffect(() => {
     // Prevent writing stale records from a previous account under a newly switched user's key
     if (recordsState.owner !== currentUser.identifier) return;
 
-    try {
-      const sanitizedRecords = sanitizeForFirestore(recordsState.data);
-      localStorage.setItem(userRecordKey, JSON.stringify(sanitizedRecords));
-      if (currentUser.type === 'google' && auth.currentUser && auth.currentUser.uid) {
-        setDoc(
-          doc(db, 'user_records', auth.currentUser.uid),
-          {
-            userId: auth.currentUser.uid,
-            records: sanitizedRecords,
-            updatedAt: new Date().toISOString(),
-          },
-          { merge: true }
-        ).catch(() => {});
-      } else if (currentUser.type === 'general') {
-        const cleanUsername = currentUser.identifier.toLowerCase();
-        setDoc(
-          doc(db, 'archive_user_records', cleanUsername),
-          {
-            username: cleanUsername,
-            records: sanitizedRecords,
-            updatedAt: new Date().toISOString(),
-          },
-          { merge: true }
-        ).catch(() => {});
-      } else if (currentUser.type === 'twitter') {
-        const cleanHandle = currentUser.identifier.replace(/^@/, '').toLowerCase();
-        setDoc(
-          doc(db, 'twitter_user_records', cleanHandle),
-          {
-            handle: cleanHandle,
-            records: sanitizedRecords,
-            updatedAt: new Date().toISOString(),
-          },
-          { merge: true }
-        ).catch(() => {});
+    const ownerIdentifier = currentUser.identifier;
+    const ownerType = currentUser.type;
+    const recordData = recordsState.data;
+    const targetStorageKey = userRecordKey;
+
+    const persistLocalTimer = window.setTimeout(() => {
+      try {
+        localStorage.setItem(targetStorageKey, JSON.stringify(recordData));
+      } catch (e) {
+        console.error('Failed to save local records', e);
       }
-    } catch (e) {
-      console.error('Failed to save records', e);
-    }
+    }, 0);
+
+    const syncCloudTimer = window.setTimeout(() => {
+      try {
+        const sanitizedRecords = sanitizeForFirestore(recordData);
+        if (ownerType === 'google' && auth.currentUser && auth.currentUser.uid) {
+          setDoc(
+            doc(db, 'user_records', auth.currentUser.uid),
+            {
+              userId: auth.currentUser.uid,
+              records: sanitizedRecords,
+              updatedAt: new Date().toISOString(),
+            },
+            { merge: true }
+          ).catch(() => {});
+        } else if (ownerType === 'general') {
+          const cleanUsername = ownerIdentifier.toLowerCase();
+          setDoc(
+            doc(db, 'archive_user_records', cleanUsername),
+            {
+              username: cleanUsername,
+              records: sanitizedRecords,
+              updatedAt: new Date().toISOString(),
+            },
+            { merge: true }
+          ).catch(() => {});
+        } else if (ownerType === 'twitter') {
+          const cleanHandle = ownerIdentifier.replace(/^@/, '').toLowerCase();
+          setDoc(
+            doc(db, 'twitter_user_records', cleanHandle),
+            {
+              handle: cleanHandle,
+              records: sanitizedRecords,
+              updatedAt: new Date().toISOString(),
+            },
+            { merge: true }
+          ).catch(() => {});
+        }
+      } catch (e) {
+        console.error('Failed to save cloud records', e);
+      }
+    }, 150);
+
+    return () => {
+      window.clearTimeout(persistLocalTimer);
+      window.clearTimeout(syncCloudTimer);
+    };
   }, [recordsState, userRecordKey, currentUser.type, currentUser.identifier]);
 
   // 4. Goods Catalog State (Synced with LocalStorage & Firestore for multi-device / publish URL persistence)
-  const [allGoods, setAllGoods] = useState<GoodsItem[]>(() => {
+  const initialCachedCatalog = useMemo<GoodsItem[] | null>(() => {
     try {
       const saved = localStorage.getItem(`${STORAGE_PREFIX}goods_catalog`);
       if (saved) {
@@ -781,8 +846,11 @@ export const GoodsStorageProvider: React.FC<{ children: React.ReactNode }> = ({ 
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
       }
     } catch {}
-    return INITIAL_GOODS;
-  });
+    return null;
+  }, []);
+
+  const [allGoods, setAllGoods] = useState<GoodsItem[]>(() => initialCachedCatalog || []);
+  const [isCatalogLoading, setIsCatalogLoading] = useState<boolean>(() => !initialCachedCatalog);
 
   const isCloudCatalogLoaded = useRef(false);
   const deletedIdsRef = useRef<string[]>(
@@ -850,7 +918,7 @@ export const GoodsStorageProvider: React.FC<{ children: React.ReactNode }> = ({ 
     return await syncToCloud(allGoods, deletedIdsRef.current);
   };
 
-  // Fetch cloud-registered catalog on mount so published URLs & other devices load custom items immediately
+  // Fetch cloud-registered catalog on mount so published URLs & other devices load real items without flashing dummy goods
   useEffect(() => {
     const fetchGlobalCatalog = async () => {
       try {
@@ -870,7 +938,7 @@ export const GoodsStorageProvider: React.FC<{ children: React.ReactNode }> = ({ 
             );
             const cloudIds = new Set(cloudItems.map((i) => i.id));
             // Only keep unsynced local custom items that were NOT deleted
-            const localCustomItems = allGoods.filter(
+            const localCustomItems = (initialCachedCatalog || []).filter(
               (item) => item.isCustom && !cloudIds.has(item.id) && !mergedDeletedSet.has(item.id)
             );
 
@@ -891,19 +959,24 @@ export const GoodsStorageProvider: React.FC<{ children: React.ReactNode }> = ({ 
             }
           }
         } else {
-          // If cloud has no catalog document yet, seed it with current allGoods
-          await syncToCloud(allGoods, deletedIdsRef.current);
+          // Only seed INITIAL_GOODS if Firestore catalog document does not exist at all
+          const fallbackItems = initialCachedCatalog && initialCachedCatalog.length > 0 ? initialCachedCatalog : INITIAL_GOODS;
+          setAllGoods(fallbackItems);
+          await syncToCloud(fallbackItems, deletedIdsRef.current);
         }
       } catch (err) {
         console.warn('Global catalog cloud sync note:', err);
+        setAllGoods((prev) => (prev.length > 0 ? prev : INITIAL_GOODS));
       } finally {
         isCloudCatalogLoaded.current = true;
+        setIsCatalogLoading(false);
       }
     };
     fetchGlobalCatalog();
-  }, []);
+  }, [initialCachedCatalog]);
 
   useEffect(() => {
+    if (allGoods.length === 0) return;
     try {
       localStorage.setItem(`${STORAGE_PREFIX}goods_catalog`, JSON.stringify(allGoods));
     } catch {}
@@ -994,11 +1067,11 @@ export const GoodsStorageProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const [isBatchMode, setIsBatchMode] = useState(false);
   const [selectedGoodsIds, setSelectedGoodsIds] = useState<string[]>([]);
 
-  const toggleSelectGoods = (goodsId: string) => {
+  const toggleSelectGoods = useCallback((goodsId: string) => {
     setSelectedGoodsIds((prev) =>
       prev.includes(goodsId) ? prev.filter((id) => id !== goodsId) : [...prev, goodsId]
     );
-  };
+  }, []);
 
   const selectAllFilteredGoods = () => {
     const ids = filteredGoods.map((item) => item.id);
@@ -1037,90 +1110,103 @@ export const GoodsStorageProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [sortOption, setSortOption] = useState<SortOption>('newest');
 
-  const getRecord = (goodsId: string): UserItemRecord => {
-    return records[goodsId] || { ...DEFAULT_RECORD };
-  };
+  const getRecord = useCallback(
+    (goodsId: string): UserItemRecord => {
+      return records[goodsId] || DEFAULT_RECORD;
+    },
+    [records]
+  );
 
-  const updateRecord = (goodsId: string, partial: Partial<UserItemRecord>) => {
-    setRecords((prev) => {
-      const current = prev[goodsId] || { ...DEFAULT_RECORD };
-      return {
-        ...prev,
-        [goodsId]: { ...current, ...partial },
-      };
-    });
-  };
+  const updateRecord = useCallback(
+    (goodsId: string, partial: Partial<UserItemRecord>) => {
+      setRecords((prev) => {
+        const current = prev[goodsId] || DEFAULT_RECORD;
+        const merged: UserItemRecord = { ...current, ...partial };
+        const cleaned = Object.fromEntries(
+          Object.entries(merged).filter(([, v]) => v !== undefined)
+        ) as UserItemRecord;
+        return {
+          ...prev,
+          [goodsId]: cleaned,
+        };
+      });
+    },
+    [setRecords]
+  );
 
-  const toggleOwned = (goodsId: string) => {
-    setRecords((prev) => {
-      const current = prev[goodsId] || { ...DEFAULT_RECORD };
-      const willBeOwned = !current.owned;
+  const toggleOwned = useCallback(
+    (goodsId: string) => {
+      let shouldCelebrate = false;
+      setRecords((prev) => {
+        const current = prev[goodsId] || DEFAULT_RECORD;
+        const willBeOwned = !current.owned;
+        shouldCelebrate = willBeOwned;
 
-      if (willBeOwned) {
-        try {
-          confetti({
-            particleCount: 40,
-            spread: 55,
-            origin: { y: 0.85 },
-            colors: ['#e11d48', '#8b5cf6', '#0284c7', '#dc2626', '#ea580c'],
-          });
-        } catch {}
+        return {
+          ...prev,
+          [goodsId]: {
+            ...current,
+            owned: willBeOwned,
+            ownedCount: willBeOwned ? (current.ownedCount > 0 ? current.ownedCount : 1) : 0,
+            wishlist: willBeOwned ? false : current.wishlist,
+          },
+        };
+      });
+
+      if (shouldCelebrate) {
+        window.requestAnimationFrame(() => {
+          try {
+            confetti({
+              particleCount: 36,
+              spread: 55,
+              origin: { y: 0.85 },
+              colors: ['#e11d48', '#8b5cf6', '#0284c7', '#dc2626', '#ea580c'],
+            });
+          } catch {}
+        });
       }
+    },
+    [setRecords]
+  );
 
-      return {
-        ...prev,
-        [goodsId]: {
-          ...current,
-          owned: willBeOwned,
-          ownedCount: willBeOwned ? (current.ownedCount > 0 ? current.ownedCount : 1) : 0,
-          wishlist: willBeOwned ? false : current.wishlist,
-        },
-      };
-    });
-  };
+  const toggleWishlist = useCallback(
+    (goodsId: string) => {
+      setRecords((prev) => {
+        const current = prev[goodsId] || DEFAULT_RECORD;
+        return {
+          ...prev,
+          [goodsId]: {
+            ...current,
+            wishlist: !current.wishlist,
+          },
+        };
+      });
+    },
+    [setRecords]
+  );
 
-  const toggleWishlist = (goodsId: string) => {
-    setRecords((prev) => {
-      const current = prev[goodsId] || { ...DEFAULT_RECORD };
-      return {
-        ...prev,
-        [goodsId]: {
-          ...current,
-          wishlist: !current.wishlist,
-        },
-      };
-    });
-  };
+  const toggleFavorite = useCallback(
+    (goodsId: string) => {
+      setRecords((prev) => {
+        const current = prev[goodsId] || DEFAULT_RECORD;
+        return {
+          ...prev,
+          [goodsId]: {
+            ...current,
+            favorite: !current.favorite,
+          },
+        };
+      });
+    },
+    [setRecords]
+  );
 
-  const toggleFavorite = (goodsId: string) => {
-    setRecords((prev) => {
-      const current = prev[goodsId] || { ...DEFAULT_RECORD };
-      return {
-        ...prev,
-        [goodsId]: {
-          ...current,
-          favorite: !current.favorite,
-        },
-      };
-    });
-  };
-
-  // Filtered Goods
-  const filteredGoods = useMemo(() => {
+  // Pre-sorted catalog independent of user records so toggling owned/wishlist never re-sorts the entire list
+  const sortedBaseGoods = useMemo(() => {
     let list = [...allGoods];
 
     if (selectedCharacter !== 'all') {
       list = list.filter((item) => item.characterId === selectedCharacter);
-    }
-
-    if (statusFilter !== 'all') {
-      list = list.filter((item) => {
-        const rec = records[item.id] || DEFAULT_RECORD;
-        if (statusFilter === 'owned') return rec.owned;
-        if (statusFilter === 'wishlist') return rec.wishlist;
-        if (statusFilter === 'favorite') return rec.favorite;
-        return true;
-      });
     }
 
     if (categoryFilter !== 'all') {
@@ -1155,10 +1241,7 @@ export const GoodsStorageProvider: React.FC<{ children: React.ReactNode }> = ({ 
     };
 
     const compareSeriesAndName = (a: GoodsItem, b: GoodsItem) => {
-      const seriesDiff = (a.series || '').trim().localeCompare((b.series || '').trim(), 'ko', {
-        numeric: true,
-        sensitivity: 'base',
-      });
+      const seriesDiff = KO_COLLATOR.compare((a.series || '').trim(), (b.series || '').trim());
       if (seriesDiff !== 0) return seriesDiff;
 
       const aBenefit = isPurchaseBenefit(a) ? 1 : 0;
@@ -1168,10 +1251,7 @@ export const GoodsStorageProvider: React.FC<{ children: React.ReactNode }> = ({ 
       const catDiff = (CATEGORY_ORDER[a.category] ?? 999) - (CATEGORY_ORDER[b.category] ?? 999);
       if (catDiff !== 0) return catDiff;
 
-      return (a.name || '').trim().localeCompare((b.name || '').trim(), 'ko', {
-        numeric: true,
-        sensitivity: 'base',
-      });
+      return KO_COLLATOR.compare((a.name || '').trim(), (b.name || '').trim());
     };
 
     list.sort((a, b) => {
@@ -1196,21 +1276,27 @@ export const GoodsStorageProvider: React.FC<{ children: React.ReactNode }> = ({ 
         return compareSeriesAndName(a, b);
       }
       if (sortOption === 'name') {
-        const nameDiff = (a.name || '').trim().localeCompare((b.name || '').trim(), 'ko', {
-          numeric: true,
-          sensitivity: 'base',
-        });
+        const nameDiff = KO_COLLATOR.compare((a.name || '').trim(), (b.name || '').trim());
         if (nameDiff !== 0) return nameDiff;
-        return (a.series || '').trim().localeCompare((b.series || '').trim(), 'ko', {
-          numeric: true,
-          sensitivity: 'base',
-        });
+        return KO_COLLATOR.compare((a.series || '').trim(), (b.series || '').trim());
       }
       return 0;
     });
 
     return list;
-  }, [allGoods, records, selectedCharacter, statusFilter, categoryFilter, searchQuery, sortOption]);
+  }, [allGoods, selectedCharacter, categoryFilter, searchQuery, sortOption]);
+
+  // Filtered Goods (only filters by status without re-sorting)
+  const filteredGoods = useMemo(() => {
+    if (statusFilter === 'all') return sortedBaseGoods;
+    return sortedBaseGoods.filter((item) => {
+      const rec = records[item.id] || DEFAULT_RECORD;
+      if (statusFilter === 'owned') return rec.owned;
+      if (statusFilter === 'wishlist') return rec.wishlist;
+      if (statusFilter === 'favorite') return rec.favorite;
+      return true;
+    });
+  }, [sortedBaseGoods, statusFilter, records]);
 
   // Dynamic counts for current character
   const currentCharCounts = useMemo(() => {
@@ -1313,6 +1399,7 @@ export const GoodsStorageProvider: React.FC<{ children: React.ReactNode }> = ({ 
         changeAdminPassword,
         logout,
         isAdmin,
+        isCatalogLoading,
         allGoods,
         records,
         getRecord,

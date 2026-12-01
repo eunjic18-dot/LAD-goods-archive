@@ -157,6 +157,12 @@ export const UI_STRINGS: Record<string, Record<Language, string>> = {
     ja: '所持グッズ',
     zh: '已购周边',
   },
+  markOwned: {
+    ko: '구매 전',
+    en: 'Not Owned',
+    ja: '未所持',
+    zh: '未购',
+  },
   ownedCompleted: {
     ko: '구매 완료',
     en: 'Owned',
@@ -517,6 +523,18 @@ export const UI_STRINGS: Record<string, Record<Language, string>> = {
     en: 'Sign in to sync your collection across devices and keep it safe.',
     ja: 'ログインすると複数端末でデータを同期・保存できます。',
     zh: '登录后可在多设备间同步并安全保存数据。',
+  },
+  guestBannerTitle: {
+    ko: '현재 비로그인(게스트) 상태입니다',
+    en: 'You are currently in Guest Mode',
+    ja: '現在ゲストモード（未ログイン）です',
+    zh: '当前为访客模式（未登录）',
+  },
+  guestBannerDesc: {
+    ko: '체크한 내역이 브라우저에 임시 저장됩니다. 로그인해야 기기 간 연동되고 안전하게 보관됩니다.',
+    en: 'Your checks are only saved temporarily in this browser. Sign in to save and sync across devices.',
+    ja: 'チェックした内容はブラウザに一時保存されます。データを安全に保存・同期するにはログインしてください。',
+    zh: '当前记录仅临时保存在浏览器中，登录后方可永久保存并多端同步。',
   },
   googleLoginBtn: {
     ko: 'Google 계정 로그인',
