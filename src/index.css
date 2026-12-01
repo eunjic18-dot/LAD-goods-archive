@@ -1,11 +1,16 @@
 @import "tailwindcss";
 
 @layer base {
+  html {
+    overflow-y: scroll;
+    scrollbar-gutter: stable;
+  }
+
   body {
     font-family: "Pretendard", -apple-system, BlinkMacSystemFont, system-ui, Roboto, "Helvetica Neue", "Segoe UI", "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif;
     background-color: #ffffff;
     color: #0f172a;
-    overflow-x: hidden;
+    overflow-x: clip;
   }
 }
 
