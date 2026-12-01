@@ -273,12 +273,32 @@ export const GoodsStorageProvider: React.FC<{ children: React.ReactNode }> = ({ 
       }
 
       console.warn('Google Sign-in status:', err?.code, err?.message);
+      const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
+
+      if (err?.code === 'auth/unauthorized-domain') {
+        return {
+          success: false,
+          message: `현재 도메인(${currentHost})이 Firebase 승인된 도메인에 등록되어 있지 않습니다. Firebase 콘솔 > Authentication > 설정 > 승인된 도메인에 '${currentHost}'를 추가해 주세요.`,
+        };
+      }
+
+      if (err?.code === 'auth/popup-blocked') {
+        return {
+          success: false,
+          message: '브라우저 팝업이 차단되었습니다. 팝업 허용 후 다시 시도해주세요.',
+        };
+      }
+
+      if (err?.code === 'auth/network-request-failed') {
+        return {
+          success: false,
+          message: '네트워크 연결 오류로 Google 로그인에 실패했습니다. 잠시 후 다시 시도해주세요.',
+        };
+      }
+
       return {
         success: false,
-        message:
-          err?.code === 'auth/popup-blocked'
-            ? '브라우저 팝업이 차단되었습니다. 팝업 허용 후 다시 시도해주세요.'
-            : 'Google 로그인 창에서 로그인을 다시 시도해주세요.',
+        message: `Google 로그인 창에서 로그인을 다시 시도해주세요.${err?.code ? ` (${err.code})` : ''}`,
       };
     }
   };
